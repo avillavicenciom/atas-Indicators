@@ -9,6 +9,7 @@ namespace ATAS.Indicators.Technical
 	using System.Drawing;
 	using System.Linq;
 	using System.Reflection;
+	using System.Runtime.Serialization;
 
 	using Newtonsoft.Json;
 
@@ -23,7 +24,7 @@ namespace ATAS.Indicators.Technical
 	[Display(ResourceType = typeof(Strings), Description = nameof(Strings.SessionColorIndDescription))]
 	[HelpLink("https://help.atas.net/support/solutions/articles/72000602465")]
 	[DisplayName("Session Color")]
-	public class SessionColor : Indicator
+	public class SessionColor : Indicator, ISessionTimeAnchorIndicator
 	{
 		#region Nested types
 
@@ -37,6 +38,8 @@ namespace ATAS.Indicators.Technical
 
 			public int LastBar { get; private set; }
 
+			public DateTime LastBarTime { get; private set; }
+
 			public decimal High { get; private set; }
 
 			public decimal Low { get; private set; }
@@ -49,14 +52,17 @@ namespace ATAS.Indicators.Technical
 
 			#region ctor
 
-			public SessionRange(SessionSettings settings, DateTime start, DateTime end, int bar, decimal high, decimal low)
+			// firstBarTime is the bar's start in the clock of the session hours (the anchored time, PLAT-907),
+			// the same clock TryAddCandle receives.
+			public SessionRange(SessionSettings settings, DateTime start, DateTime end, int bar, IndicatorCandle candle, DateTime firstBarTime)
 			{
 				Settings = settings;
 				Start = start;
 				End = end;
 				FirstBar = LastBar = bar;
-				High = high;
-				Low = low;
+				LastBarTime = firstBarTime;
+				High = candle.High;
+				Low = candle.Low;
 			}
 
 			#endregion
@@ -69,7 +75,10 @@ namespace ATAS.Indicators.Technical
 					return false;
 
 				if (bar > LastBar)
+				{
 					LastBar = bar;
+					LastBarTime = time;
+				}
 
 				if (high > High)
 					High = high;
@@ -273,6 +282,8 @@ namespace ATAS.Indicators.Technical
 		private bool _sessionSettingsInitialized;
 		private bool _sessionsProvidedExplicitly;
 		private ObservableCollection<SessionSettings> _sessions = new();
+		// PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+		private SessionTimeAnchors _timeAnchor = SessionTimeAnchors.ExchangeTime;
 
 		#endregion
 
@@ -288,6 +299,19 @@ namespace ATAS.Indicators.Technical
 			get => DrawAbovePrice;
 			set => DrawAbovePrice = value;
 		}
+
+		[Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Settings), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 15)]
+		public SessionTimeAnchors TimeAnchor
+		{
+			get => _timeAnchor;
+			set
+			{
+				_timeAnchor = value;
+				RecalculateValues();
+			}
+		}
+
+		SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => TimeAnchor;
 
 		[IsExpanded]
 		[Display(Name = "Sessions", GroupName = nameof(Strings.Settings), Order = 20)]
@@ -522,9 +546,8 @@ namespace ATAS.Indicators.Technical
 				}
 
 				var candle = GetCandle(bar);
-				var timeZone = InstrumentInfo.TimeZoneOffset;
-				var time = candle.Time.Add(timeZone);
-				var lastTime = candle.LastTime.Add(timeZone);
+				var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
+				var lastTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor);
 
 				foreach (var settings in Sessions)
 					ProcessSession(bar, candle, time, lastTime, settings);
@@ -537,18 +560,22 @@ namespace ATAS.Indicators.Technical
 			{
 				var lastVisibleBar = LastVisibleBarNumber + 1;
 				var firstVisibleBar = lastVisibleBar - VisibleBarsCount - 1;
+				var lastChartBar = CurrentBar - 1;
+				var barDuration = GetBarDuration();
 
 				foreach (var session in _sessionRanges)
 				{
 					if (session.FirstBar > lastVisibleBar)
 						continue;
 
-					if (session.LastBar < firstVisibleBar)
+					if (session.LastBar < firstVisibleBar && (session.LastBar != lastChartBar || barDuration == TimeSpan.Zero))
 						continue;
 
 					var settings = session.Settings;
 					var x = ChartInfo.GetXByBar(session.FirstBar);
-					var x2 = ChartInfo.GetXByBar(session.LastBar + 1);
+					var x2 = GetSessionEndX(session, lastChartBar, barDuration);
+					if (x2 < 0)
+						continue;
 
 					if (x2 > ChartArea.Width)
 						x2 = ChartArea.Width;
@@ -599,6 +626,13 @@ namespace ATAS.Indicators.Technical
 		#endregion
 
 		#region Private methods
+
+		// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+		[OnDeserializing]
+		private void OnDeserializing(StreamingContext context)
+		{
+			_timeAnchor = SessionTimeAnchors.ChartTime;
+		}
 
 		private void AttachCollection(ObservableCollection<SessionSettings> collection)
 		{
@@ -682,6 +716,42 @@ namespace ATAS.Indicators.Technical
 			return (start, end);
 		}
 
+		private TimeSpan GetBarDuration()
+		{
+			var chart = ChartInfo;
+			if (chart.ChartType == "Seconds" && int.TryParse(chart.TimeFrame, out var seconds) && seconds > 0)
+				return TimeSpan.FromSeconds(seconds);
+
+			return chart.ChartType == "TimeFrame" && !string.IsNullOrEmpty(chart.TimeFrame)
+				? chart.GetTimeFrameTypeChartPeriod()
+				: TimeSpan.Zero;
+		}
+
+		private int GetSessionEndX(SessionRange session, int lastChartBar, TimeSpan barDuration)
+		{
+			var remaining = session.End - session.LastBarTime;
+			if (barDuration <= TimeSpan.Zero || remaining <= TimeSpan.Zero)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			// A session contained in one chart candle still highlights that candle in full.
+			if (session.Start >= session.LastBarTime && remaining <= barDuration)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			// A gap in recorded history occupies no extra space on the chart.
+			if (session.LastBar != lastChartBar && remaining >= barDuration)
+				return ChartInfo.GetXByBar(session.LastBar + 1);
+
+			var wholeBars = (int)(remaining.Ticks / barDuration.Ticks);
+			var endBar = session.LastBar + wholeBars;
+			var x = ChartInfo.GetXByBar(endBar);
+			var fraction = remaining.Ticks % barDuration.Ticks;
+			if (fraction == 0)
+				return x;
+
+			var nextX = ChartInfo.GetXByBar(endBar + 1);
+			return x + (int)Math.Round((nextX - x) * ((double)fraction / barDuration.Ticks));
+		}
+
 		private string GetSessionDisplayName(SessionSettings settings)
 		{
 			return !string.IsNullOrWhiteSpace(settings.LabelText)
@@ -701,7 +771,7 @@ namespace ATAS.Indicators.Technical
 					return;
 
 				var startCandle = GetCandle(startBar);
-				currentSession = new SessionRange(settings, start, end, startBar, startCandle.High, startCandle.Low);
+				currentSession = new SessionRange(settings, start, end, startBar, startCandle, InstrumentInfo.GetAnchoredTime(startCandle.Time, TimeAnchor));
 				_currentSessions[settings] = currentSession;
 				_sessionRanges.Add(currentSession);
 				StartAlert(settings, currentSession, bar);
@@ -744,7 +814,7 @@ namespace ATAS.Indicators.Technical
 				return;
 
 			var newSessionCandle = GetCandle(newSessionBar);
-			_currentSessions[settings] = new SessionRange(settings, start, end, newSessionBar, newSessionCandle.High, newSessionCandle.Low);
+			_currentSessions[settings] = new SessionRange(settings, start, end, newSessionBar, newSessionCandle, InstrumentInfo.GetAnchoredTime(newSessionCandle.Time, TimeAnchor));
 			_sessionRanges.Add(_currentSessions[settings]);
 		}
 
@@ -816,10 +886,9 @@ namespace ATAS.Indicators.Technical
 		private int StartSession(DateTime startTime, DateTime endTime, int bar)
 		{
 			var candle = GetCandle(bar);
-			var timeZone = InstrumentInfo.TimeZoneOffset;
 
-			var time = candle.Time.Add(timeZone);
-			var lastTime = candle.LastTime.Add(timeZone);
+			var time = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchor);
+			var lastTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchor);
 
 			if (time <= endTime && (time >= startTime || lastTime >= startTime))
 				return bar;
@@ -827,7 +896,7 @@ namespace ATAS.Indicators.Technical
 			for (var i = bar; i < CurrentBar; i++)
 			{
 				var searchCandle = GetCandle(i);
-				var searchTime = searchCandle.Time.Add(timeZone);
+				var searchTime = InstrumentInfo.GetAnchoredTime(searchCandle.Time, TimeAnchor);
 
 				// Candle times are ordered; later bars cannot belong to this session.
 				if (searchTime > endTime)
