@@ -6,6 +6,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Drawing;
 using System.Globalization;
 using System.Reflection;
+using System.Runtime.Serialization;
 
 using ATAS.Indicators.Drawing;
 
@@ -20,7 +21,7 @@ using Color = System.Drawing.Color;
 [DisplayName("Daily Lines")]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.DailyLinesDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602284")]
-public class DailyLines : Indicator
+public class DailyLines : Indicator, ISessionTimeAnchorIndicator
 {
 	#region Nested types
 
@@ -174,6 +175,7 @@ public class DailyLines : Indicator
 	#region Filters
 
     [Parameter]
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Period), GroupName = nameof(Strings.Filters),
         Description = nameof(Strings.PeriodDescription), Order = 110)]
     public PeriodType Period
@@ -186,6 +188,7 @@ public class DailyLines : Indicator
         }
     }
 
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.CustomSession), GroupName = nameof(Strings.Filters),
         Description = nameof(Strings.IsCustomSessionDescription), Order = 120)]
     public bool CustomSession
@@ -194,11 +197,12 @@ public class DailyLines : Indicator
         set
         {
             _customSession = value;
-            FilterStartTime.Enabled = FilterEndTime.Enabled = _customSession;
+            FilterStartTime.Enabled = FilterEndTime.Enabled = TimeAnchorFilter.Enabled = _customSession;
             RecalculateValues();
         }
     }
 
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionBegin), GroupName = nameof(Strings.Filters),
         Description = nameof(Strings.SessionBeginDescription), Order = 120)]
     public FilterTimeSpan FilterStartTime { get; set; } = new(false);
@@ -210,6 +214,7 @@ public class DailyLines : Indicator
         set => FilterStartTime.Value = value;
     }
 
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionEnd), GroupName = nameof(Strings.Filters),
         Description = nameof(Strings.SessionEndDescription), Order = 120)]
     public FilterTimeSpan FilterEndTime { get; set; } = new(false);
@@ -221,10 +226,18 @@ public class DailyLines : Indicator
         set => FilterEndTime.Value = value;
     }
 
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Filters),
+        Description = nameof(Strings.SessionTimeAnchorDescription), Order = 121)]
+    // PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter { get; set; } = new(false) { Value = SessionTimeAnchors.ExchangeTime };
+
+    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => CustomSession ? TimeAnchorFilter?.Value : null;
+
     #endregion
 
     #region Show
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Text), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.IsNeedShowLabelDescription), Order = 200)]
     public bool ShowText
@@ -239,18 +252,32 @@ public class DailyLines : Indicator
     }
 
     [Range(5, 30)]
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.TextSize), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.FontSizeDescription), Order = 205)]
     public FilterInt TextSize { get; set; } = new(false);
 
+    /// <summary>
+    /// Color of the level labels on the chart. <see langword="null"/> means "Auto": each label takes the color of its line,
+    /// as before the setting existed, so templates and workspaces saved without it read as Auto.
+    /// The price on the price scale is not affected.
+    /// </summary>
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
+    [Display(ResourceType = typeof(Strings), Name = nameof(Strings.TextColor), GroupName = nameof(Strings.Show),
+        Description = nameof(Strings.DailyLinesTextColorDescription), Order = 207)]
+    public CrossColor? TextColor { get; set; }
+
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.ShowPriceLabels), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.ShowSelectedPriceOnPriceAxisDescription), Order = 210)]
     public bool ShowPrice { get; set; } = true;
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.FirstBar), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.FirstBarDescription), Order = 220)]
     public bool DrawFromBar { get; set; }
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.AbovePrice), GroupName = nameof(Strings.Show),
         Description = nameof(Strings.DrawAbovePriceDescription), Order = 230)]
     public bool DrawOverChart
@@ -263,6 +290,7 @@ public class DailyLines : Indicator
 
     #region Half Gap
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(Name = "Show Half Gap", GroupName = "Half Gap", Description = "Shows the midpoint between the period open and the previous period close.", Order = 300)]
     public bool ShowHalfGap { get; set; }
 
@@ -270,10 +298,12 @@ public class DailyLines : Indicator
 
     #region Open
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Line), GroupName = nameof(Strings.Open),
         Description = nameof(Strings.PenSettingsDescription), Order = 310)]
     public PenSettings OpenPen { get; set; } = new() { Color = DefaultColors.Red.Convert(), Width = 2 };
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Text), GroupName = nameof(Strings.Open), Description = nameof(Strings.LabelTextDescription),
         Order = 315)]
     public string OpenText { get; set; }
@@ -282,10 +312,12 @@ public class DailyLines : Indicator
 
     #region Close
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Line), GroupName = nameof(Strings.Close),
         Description = nameof(Strings.PenSettingsDescription), Order = 320)]
     public PenSettings ClosePen { get; set; } = new() { Color = DefaultColors.Red.Convert(), Width = 2 };
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Text), GroupName = nameof(Strings.Close), Description = nameof(Strings.LabelTextDescription),
         Order = 325)]
     public string CloseText { get; set; }
@@ -294,10 +326,12 @@ public class DailyLines : Indicator
 
     #region High
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Line), GroupName = nameof(Strings.High),
         Description = nameof(Strings.PenSettingsDescription), Order = 330)]
     public PenSettings HighPen { get; set; } = new() { Color = DefaultColors.Red.Convert(), Width = 2 };
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Text), GroupName = nameof(Strings.High), Description = nameof(Strings.LabelTextDescription),
         Order = 335)]
     public string HighText { get; set; }
@@ -306,10 +340,12 @@ public class DailyLines : Indicator
 
     #region Low
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Line), GroupName = nameof(Strings.Low), Description = nameof(Strings.PenSettingsDescription),
         Order = 340)]
     public PenSettings LowPen { get; set; } = new() { Color = DefaultColors.Red.Convert(), Width = 2 };
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(ResourceType = typeof(Strings), Name = nameof(Strings.Text), GroupName = nameof(Strings.Low), Description = nameof(Strings.LabelTextDescription),
         Order = 345)]
     public string LowText { get; set; }
@@ -318,9 +354,11 @@ public class DailyLines : Indicator
 
     #region Misc
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(Name = "Line Half Gap", GroupName = "Misc", Description = "Half Gap line settings.", Order = 350)]
     public PenSettings HalfGapPen { get; set; } = new() { Color = DefaultColors.Red.Convert(), Width = 2 };
 
+    [Tab(TabName = nameof(Strings.Visualization), TabOrder = 1, ResourceType = typeof(Strings))]
     [Display(Name = "Text Half Gap", GroupName = "Misc", Description = "Half Gap label text.", Order = 355)]
     public string HalfGapText { get; set; }
 
@@ -343,6 +381,14 @@ public class DailyLines : Indicator
 
 		FilterStartTime.PropertyChanged += OnFilterPropertyChanged;
 		FilterEndTime.PropertyChanged += OnFilterPropertyChanged;
+		TimeAnchorFilter.PropertyChanged += (_, e) =>
+		{
+			if (e.PropertyName == nameof(FilterEnum<SessionTimeAnchors>.Value) && _customSession)
+			{
+				RecalculateValues();
+				RedrawChart();
+			}
+		};
 		TextSize.PropertyChanged += OnFilterPropertyChanged;
 
 		TextSize.Enabled = ShowText;
@@ -438,8 +484,8 @@ public class DailyLines : Indicator
 
 		var candle = GetCandle(bar);
 
-		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
+		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
 
 		// Phase 2: Check if custom session start time falls within this bar
 		bool isNewCustomSession;
@@ -467,8 +513,8 @@ public class DailyLines : Indicator
 			{
 				// Check if custom start time falls in the gap between previous bar and current bar
 				var prevCandle = GetCandle(bar - 1);
-				startTime = prevCandle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-				endTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+				startTime = InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
+				endTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
 
 				if (startTime <= endTime)
 					isNewCustomSession = FilterStartTime.Value >= startTime && FilterStartTime.Value <= endTime;
@@ -576,6 +622,13 @@ public class DailyLines : Indicator
 
 	#region Private methods
 
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		TimeAnchorFilter?.SetValueSilently(SessionTimeAnchors.ChartTime);
+	}
+
 	private bool InsideSession(int bar)
 	{
 		if (!CustomSession)
@@ -589,8 +642,8 @@ public class DailyLines : Indicator
 		var sessionStart = FilterStartTime.Value;
 		var sessionEnd = FilterEndTime.Value;
 
-		var startTime = candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
-		var endTime = candle.LastTime.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay;
+		var startTime = InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value).TimeOfDay;
+		var endTime = InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value).TimeOfDay;
 
 		if (sessionStart < sessionEnd)
 		{
@@ -630,7 +683,10 @@ public class DailyLines : Indicator
 			RedrawChart();
 		}
 		else if (sender.Equals(TextSize))
+		{
 			_fontSetting.Size = TextSize.Value;
+			RedrawChart();
+		}
 	}
 
 	private void DrawString(RenderContext context, RenderFont font, string renderText, int yPrice, Color color)
@@ -677,7 +733,7 @@ public class DailyLines : Indicator
 		var renderText = string.IsNullOrEmpty(text) ? $"{periodStr} {ohlc}" : text;
 
 		if (ShowText)
-			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, pen.RenderObject.Color);
+			DrawString(context, _fontSetting.RenderObject, renderText, y - offset, TextColor?.Convert() ?? pen.RenderObject.Color);
 
 		if (ShowPrice)
 		{

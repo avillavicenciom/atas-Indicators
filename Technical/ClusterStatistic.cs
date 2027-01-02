@@ -7,6 +7,7 @@ using System.ComponentModel.DataAnnotations;
 using System.Drawing;
 using System.Globalization;
 using System.Linq;
+using System.Runtime.Serialization;
 
 using ATAS.Indicators.Drawing;
 using ATAS.Indicators.Technical.Extensions;
@@ -29,7 +30,7 @@ using Color = CrossColor;
 [Category(IndicatorCategories.VolumeOrderFlow)]
 [Display(ResourceType = typeof(Strings), Description = nameof(Strings.ClusterStatisticDescription))]
 [HelpLink("https://help.atas.net/support/solutions/articles/72000602624")]
-public class ClusterStatistic : Indicator
+public class ClusterStatistic : Indicator, IBidAskVolumeDependent, ISessionTimeAnchorIndicator
 {
 	#region Nested types
 
@@ -338,6 +339,7 @@ public class ClusterStatistic : Indicator
 	[Browsable(false)]
 	public RenderOrder RowsOrder = new();
     private FilterTimeSpan _customSessionStart;
+    private FilterEnum<SessionTimeAnchors> _timeAnchorFilter;
 
     #endregion
 
@@ -555,6 +557,7 @@ public class ClusterStatistic : Indicator
         {
             _sessionMode = value;
             CustomSessionStart.Enabled = value == SessionMode.CustomSession;
+            TimeAnchorFilter.Enabled = value == SessionMode.CustomSession;
             RecalculateValues();
         }
     }
@@ -570,6 +573,20 @@ public class ClusterStatistic : Indicator
 				RecalculateValues();
 		});
     }
+
+    [Tab(TabName = nameof(Strings.Data), TabOrder = 0, ResourceType = typeof(Strings))]
+    [Display(Name = nameof(Strings.SessionTimeAnchor), GroupName = nameof(Strings.Session), Description = nameof(Strings.SessionTimeAnchorDescription), Order = 115, ResourceType = typeof(Strings))]
+    public FilterEnum<SessionTimeAnchors> TimeAnchorFilter
+	{
+		get => _timeAnchorFilter;
+		set => SetTrackedProperty(ref _timeAnchorFilter, value, propName =>
+		{
+			if (propName == nameof(FilterEnum<SessionTimeAnchors>.Value) && _sessionMode == SessionMode.CustomSession)
+				RecalculateValues();
+		});
+    }
+
+    SessionTimeAnchors? ISessionTimeAnchorIndicator.TimeAnchor => _timeAnchorFilter is { Enabled: true } filter ? filter.Value : null;
 
     #endregion
 
@@ -1051,6 +1068,8 @@ public class ClusterStatistic : Indicator
 
     #region ctor
 
+    BidAskVolumeUsage IBidAskVolumeDependent.BidAskVolumeUsage => ShowAsk || ShowBid || ShowDelta || ShowDeltaPerVolume || ShowSessionDelta || ShowSessionDeltaPerVolume || ShowMaximumDelta || ShowMinimumDelta || ShowDeltaChange ? BidAskVolumeUsage.Partial : BidAskVolumeUsage.None;
+
     public ClusterStatistic()
 		: base(true)
 	{
@@ -1075,6 +1094,8 @@ public class ClusterStatistic : Indicator
 
 		Font = new FontSetting("Arial", 9);
 		CustomSessionStart = new(false);
+		// PLAT-907: a new indicator anchors its session to the exchange time (product, 17.12.2026); OnDeserializing keeps the chart time of settings saved without the anchor.
+		TimeAnchorFilter = new(false) { Value = SessionTimeAnchors.ExchangeTime, Enabled = _sessionMode == SessionMode.CustomSession };
     }
 
 	#endregion
@@ -1468,8 +1489,29 @@ public class ClusterStatistic : Indicator
 
 	protected override void OnRender(RenderContext context, DrawingLayouts layout)
 	{
-		if (ChartInfo is not { PriceChartContainer.BarsWidth: > 2 })
+		if (ChartInfo?.PriceChartContainer is not { } priceChartContainer)
 			return;
+
+		if (priceChartContainer.BarsWidth <= 2)
+		{
+			if (layout is DrawingLayouts.Final && StrCount > 0)
+			{
+				var clipBounds = context.ClipBounds;
+
+				try
+				{
+					context.SetClip(Container.Region);
+					context.DrawString(Strings.ClusterStatisticScaleTooSmall, Font.RenderObject, _textColor,
+						Container.Region, _tipFormat);
+				}
+				finally
+				{
+					context.SetClip(clipBounds);
+				}
+			}
+
+			return;
+		}
 
 		if (LastVisibleBarNumber > CurrentBar - 1)
 			return;
@@ -1694,6 +1736,13 @@ public class ClusterStatistic : Indicator
 
 	#region Private methods
 
+	// PLAT-907: settings saved by older builds have no anchor and were made in the chart time.
+	[OnDeserializing]
+	private void OnDeserializing(StreamingContext context)
+	{
+		_timeAnchorFilter?.SetValueSilently(SessionTimeAnchors.ChartTime);
+	}
+
 	// the value reached the alert threshold since the previous update (a money threshold is compared at the bar's close)
 	private static bool IsExceeded(VolumeFilter alert, decimal last, decimal value, decimal price)
 	{
@@ -1817,8 +1866,15 @@ public class ClusterStatistic : Indicator
 		}
 	}
 
+	private bool IsBidAskRowUnavailable(DataType type) =>
+		IsBidAskVolumeMissing && type is DataType.Ask or DataType.Bid or DataType.Delta or DataType.DeltaVolume or DataType.SessionDelta
+			or DataType.SessionDeltaVolume or DataType.MaxDelta or DataType.MinDelta or DataType.DeltaChange;
+
 	private System.Drawing.Color GetBrush(DataType type, IndicatorCandle candle, int bar, decimal rate)
 	{
+		if (IsBidAskRowUnavailable(type))
+			return Blend(VolumeColor, BackGroundColor, 0);
+
 		return type switch
 		{
 			DataType.Ask or DataType.Bid or DataType.Delta or DataType.DeltaVolume =>
@@ -1955,6 +2011,9 @@ public class ClusterStatistic : Indicator
 
 	private string GetValueText(DataType type, IndicatorCandle candle, int bar)
 	{
+		if (IsBidAskRowUnavailable(type))
+			return "\u2014";
+
 		return type switch
 		{
 			DataType.Ask => ChartInfo.TryGetMinimizedVolumeString(candle.Ask),
@@ -1971,7 +2030,7 @@ public class ClusterStatistic : Indicator
 			DataType.SessionVolume => ChartInfo.TryGetMinimizedVolumeString(_cVolume[bar]),
 			DataType.Trades => candle.Ticks.ToString(CultureInfo.InvariantCulture),
 			DataType.Height => _candleHeights[bar].ToString(CultureInfo.InvariantCulture),
-			DataType.Time => candle.Time.Add(InstrumentInfo.TimeZoneOffset).ToString("HH:mm:ss"),
+			DataType.Time => InstrumentInfo.ToChartTime(candle.Time).ToString("HH:mm:ss"),
 			DataType.Duration => ((int)(candle.LastTime - candle.Time).TotalSeconds).ToString(),
 			DataType.None => string.Empty,
 			_ => throw new ArgumentOutOfRangeException()
@@ -2104,8 +2163,11 @@ public class ClusterStatistic : Indicator
 				var candle = GetCandle(bar);
 				var prevCandle = GetCandle(bar - 1);
 
-				return prevCandle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay < CustomSessionStart.Value
-					&& candle.Time.Add(InstrumentInfo.TimeZoneOffset).TimeOfDay >= CustomSessionStart.Value;
+				return CustomSessionExtensions.IsSessionStartCrossed(
+					InstrumentInfo.GetAnchoredTime(prevCandle.LastTime, TimeAnchorFilter.Value),
+					InstrumentInfo.GetAnchoredTime(candle.Time, TimeAnchorFilter.Value),
+					InstrumentInfo.GetAnchoredTime(candle.LastTime, TimeAnchorFilter.Value),
+					CustomSessionStart.Value);
 			default:
 				return false;
 		}

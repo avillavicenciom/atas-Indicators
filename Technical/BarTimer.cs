@@ -13,6 +13,7 @@ namespace ATAS.Indicators.Technical
 
 	using OFT.Attributes;
     using OFT.Localization;
+    using OFT.Rendering;
     using OFT.Rendering.Context;
 	using OFT.Rendering.Tools;
 
@@ -374,7 +375,7 @@ namespace ATAS.Indicators.Technical
 
 			if (!isBarTimerMode)
 			{
-				var time = MarketTime.AddHours(_customOffset + CustomTimeZone).Add(InstrumentInfo.TimeZoneOffset);
+				var time = InstrumentInfo.ToChartTime(MarketTime).AddHours(_customOffset + CustomTimeZone);
 
 				renderText = time.ToString(
 					format != ""
@@ -731,6 +732,11 @@ namespace ATAS.Indicators.Technical
 
 		private void DrawPriceScaleMarker(RenderContext context, decimal price, string indicatorText, Color backgroundColor, Color textColor)
 		{
+			// Keep the configured text color when it contrasts with the visible marker fill.
+			var contrastColor = backgroundColor.GetContrastingColor(ChartInfo.ColorsStore.BaseBackgroundColor);
+			if (textColor.GetContrastingColor() == contrastColor)
+				textColor = contrastColor;
+
 			var bounds = context.ClipBounds;
 			context.ResetClip();
 
